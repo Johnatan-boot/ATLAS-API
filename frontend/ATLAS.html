@@ -193,6 +193,7 @@ select.inp{appearance:none;padding-right:34px;background-image:url("data:image/s
 .seg button[aria-pressed="true"]{background:var(--panel);color:var(--gold-ink);box-shadow:0 1px 2px rgba(0,0,0,.08),0 0 0 1px var(--line)}
 .seg button[aria-pressed="true"] .n{color:var(--gold-ink)}
 .track-head{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:16px;flex-wrap:wrap}
+.th-acts{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .period{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .period .inp,input[type=date].inp{min-width:0}
 .span2{grid-column:span 2}
@@ -1598,7 +1599,10 @@ body.col-resizing,body.col-resizing *{cursor:col-resize!important;user-select:no
             <button data-s="entregue" aria-pressed="false">Entregues <span class="n" data-c="entregue"></span></button>
             <button data-s="entregue_atrasado" aria-pressed="false">Entregues atrasadas <span class="n" data-c="entregue_atrasado"></span></button>
           </div>
-          <button class="btn primary sm" data-go="nova"><svg class="i"><use href="#i-plus"/></svg>Nova cotação</button>
+          <div class="th-acts">
+            <button class="btn sm" id="xlsTrack" title="Baixar a lista atual (com os filtros aplicados) em planilha Excel"><svg class="i"><use href="#i-download"/></svg>Baixar planilha</button>
+            <button class="btn primary sm" data-go="nova"><svg class="i"><use href="#i-plus"/></svg>Nova cotação</button>
+          </div>
         </div>
 
         <div class="panel" style="margin-bottom:22px">
@@ -1709,7 +1713,10 @@ body.col-resizing,body.col-resizing *{cursor:col-resize!important;user-select:no
             <button data-s="entregue" aria-pressed="false">Entregues <span class="n" data-c="entregue"></span></button>
             <button data-s="entregue_atrasado" aria-pressed="false">Entregues atrasados <span class="n" data-c="entregue_atrasado"></span></button>
           </div>
-          <button class="btn primary sm" data-go="env-novo"><svg class="i"><use href="#i-plus"/></svg>Novo envio</button>
+          <div class="th-acts">
+            <button class="btn sm" id="xlsEnv" title="Baixar a lista atual (com os filtros aplicados) em planilha Excel"><svg class="i"><use href="#i-download"/></svg>Baixar planilha</button>
+            <button class="btn primary sm" data-go="env-novo"><svg class="i"><use href="#i-plus"/></svg>Novo envio</button>
+          </div>
         </div>
         <div class="panel" style="margin-bottom:22px">
           <div class="filters">
@@ -4642,6 +4649,93 @@ document.addEventListener("dblclick", e => {
   const h = e.target.closest(".col-rs"); if (!h) return;
   const list = h.closest(".list"); list.style.removeProperty(h.dataset.v); cwSave(list); toast("Largura da coluna restaurada.");
 });
+
+/* ---------- exportar listas em planilha (Acompanhar cotações/coletas e envios) ---------- */
+/* Exporta exatamente o que a lista mostra: mesmos filtros, mesma aba de status e mesma ordem. Somente leitura (liberado a todos os grupos). */
+const xlsDate = s => { const d = typeof s === "string" ? parseISO(s) : s; return d || ""; };
+const xlsDT = s => { if (!s) return ""; const d = new Date(s); return isNaN(d) ? "" : d; };
+const xlsWho = id => (id && users.get(id) && users.get(id).usuario) || "";
+const xlsProds = arr => (arr || []).map(p => `${p.sku} x ${String(p.qtd ?? "").replace(".", ",")}`).join("; ");
+function xlsTrackList() {
+  const all = trackFiltered(true);
+  const list = trackStatus ? all.filter(q => statusOf(q).key === trackStatus) : all;
+  return list.sort((a, b) => {
+    const sa = statusOf(a), sb = statusOf(b);
+    if (ORDER[sa.key] !== ORDER[sb.key]) return ORDER[sa.key] - ORDER[sb.key];
+    const pa = prevista(a), pb = prevista(b);
+    return sa.delivered ? (b.entregueEm || "").localeCompare(a.entregueEm || "") : (pa - pb);
+  });
+}
+function xlsEnvList() {
+  const all = envFiltered(true);
+  const list = envTrackStatus ? all.filter(e => envStatus(e).key === envTrackStatus) : all;
+  return list.sort((a, b) => { const sa = envStatus(a), sb = envStatus(b); if (ORDER[sa.key] !== ORDER[sb.key]) return ORDER[sa.key] - ORDER[sb.key]; return (envPrazo(a) || 0) - (envPrazo(b) || 0); });
+}
+/* cols: [título, largura, formato] — formatos: "d" data, "dt" data e hora, "m" moeda, "p" percentual, "n" número */
+async function xlsExport(base, sheet, cols, rows) {
+  const stamp = toISO(today()), head = cols.map(c => c[0]);
+  let data, filename;
+  if (window.XLSX) {
+    const ws = XLSX.utils.aoa_to_sheet([head, ...rows], { cellDates: true });
+    const fmt = { d: "dd/mm/yyyy", dt: "dd/mm/yyyy hh:mm", m: '"R$" #,##0.00', p: "0.0%", n: "#,##0.###" };
+    rows.forEach((r, i) => cols.forEach((c, j) => {
+      const cell = ws[XLSX.utils.encode_cell({ r: i + 1, c: j })];
+      if (cell && c[2] && fmt[c[2]] && cell.v !== "") cell.z = fmt[c[2]];
+    }));
+    ws["!cols"] = cols.map(c => ({ wch: c[1] }));
+    ws["!autofilter"] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.length, c: cols.length - 1 } }) };
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, sheet);
+    data = new Blob([XLSX.write(wb, { bookType: "xlsx", type: "array", cellDates: true })], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+    filename = `${base}-${stamp}.xlsx`;
+  } else {
+    // Sem a biblioteca de Excel (sem internet para o CDN): gera CSV com ; que o Excel abre.
+    const cv = (v, f) => v instanceof Date ? (f === "dt" ? v.toLocaleString("pt-BR") : v.toLocaleDateString("pt-BR")) : typeof v === "number" ? (f === "p" ? (v * 100).toFixed(1).replace(".", ",") + "%" : String(v).replace(".", ",")) : String(v ?? "");
+    const q = s => /[;"\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    data = "﻿" + [head, ...rows.map(r => r.map((v, j) => cv(v, cols[j][2])))].map(r => r.map(s => q(String(s))).join(";")).join("\r\n");
+    filename = `${base}-${stamp}.csv`;
+  }
+  let dl = null; try { dl = window.claude && window.claude.use ? await window.claude.use("downloads") : null; } catch {}
+  if (dl) { try { await dl.save({ filename, data }); } catch (e) { if (e && e.code !== "declined") toast("Não foi possível baixar a planilha aqui.", true); return; } }
+  else {
+    const blob = data instanceof Blob ? data : new Blob([data], { type: "text/csv" });
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = filename; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+  toast(`Planilha gerada com ${rows.length} ${plural(rows.length, "registro", "registros")}.`);
+}
+$("#xlsTrack").onclick = () => {
+  const list = xlsTrackList(), col = ctx === "col";
+  if (!list.length) return toast("Nenhum registro para exportar com os filtros atuais.", true);
+  const cols = [["Código do cliente", 16], ["Pedido", 14], ["Número da NF", 13], ["Filial", 16], ["Transportadora", 22], ["Nº da cotação", 14],
+    ["Cidade", 18], ["UF", 5], ["CEP", 11], ["Entrega na transportadora", 14, "d"], ["Prazo (dias úteis)", 10, "n"], ["Previsão de entrega", 14, "d"],
+    ["Entregue em", 13, "d"], ["Status", 18], ["Prazo restante / excedente", 26], ["Valor do pedido", 15, "m"], ["Frete", 13, "m"], ["Frete sobre o pedido", 12, "p"],
+    ["Peso total (kg)", 12, "n"], ["Produtos (SKU x qtd)", 34], ["Link de rastreio", 30], ["Observações", 40],
+    ["Criado em", 17, "dt"], ["Criado por", 16], ["Última alteração", 17, "dt"], ["Alterado por", 16]];
+  const rows = list.map(q => {
+    const s = statusOf(q), vp = Number(q.valorPedido) || 0, vf = Number(q.valorFrete) || 0;
+    return [q.cliente || "", q.pedido || "", q.numeroNF || "", q.filial || "", q.transportadora || "", q.numeroCotacao || "",
+      q.cidade || "", q.uf || "", q.cep || "", xlsDate(q.dataEmbarque), q.prazoDias ?? "", xlsDate(prevista(q)),
+      xlsDate(q.entregueEm), s.label, s.text, vp, vf, vp ? vf / vp : "",
+      q.pesoTotal ? Number(q.pesoTotal) : "", xlsProds(q.produtos), q.rastreio || "",
+      obsOf(q).map(o => `${o.em ? new Date(o.em).toLocaleString("pt-BR") : ""} ${xlsWho(o.autorId)}: ${o.texto}${o.imagem ? " (imagem anexada)" : ""}`.trim()).join(" | "),
+      xlsDT(q.criadoEm), xlsWho(q.criadoPor), xlsDT(q.alteradoEm || q.atualizadoEm), xlsWho(q.alteradoPor)];
+  });
+  xlsExport(col ? "coletas" : "cotacoes", col ? "Coletas" : "Cotações", cols, rows);
+};
+$("#xlsEnv").onclick = () => {
+  const list = xlsEnvList();
+  if (!list.length) return toast("Nenhum registro para exportar com os filtros atuais.", true);
+  const cols = [["Código do cliente", 16], ["Pedido", 14], ["Tipo", 13], ["Transportadora", 22], ["Status do Flex", 13], ["Data de faturamento", 14, "d"],
+    ["Tipo de prazo", 22], ["Prazo", 13, "d"], ["Entregue em", 13, "d"], ["Status", 18], ["Dias restantes / excedidos", 28], ["Valor da NF", 15, "m"],
+    ["Produtos (SKU x qtd)", 34], ["Criado em", 17, "dt"], ["Criado por", 16], ["Última alteração", 17, "dt"], ["Alterado por", 16]];
+  const rows = list.map(e => {
+    const s = envStatus(e), flex = e.tipo === "flex";
+    return [e.cliente || "", e.pedido || "", TIPOS[e.tipo] || "", flex ? "" : (e.transportadora || ""), flex ? (FLEXST[e.statusFlex] || "Faturado") : "",
+      flex ? "" : xlsDate(e.dataFaturamento), flex ? "Data de entrega" : limLbl(e.tipo, true), xlsDate(envPrazo(e)), xlsDate(e.entregueEm),
+      s.label, s.text, Number(e.valorNF) || 0, xlsProds(e.produtos),
+      xlsDT(e.criadoEm), xlsWho(e.criadoPor), xlsDT(e.alteradoEm || e.atualizadoEm), xlsWho(e.alteradoPor)];
+  });
+  xlsExport("envios", "Envios", cols, rows);
+};
 
 /* ---------- boot ---------- */
 function renderAll() { store[ctx] = items; if (typeof renderEnvOptions === "function") renderEnvOptions(); renderOptions(); renderTrack(); renderInd(); renderNotifs(); updateSummary(); renderFiliais(); renderObsModal(); if (typeof renderAgenda === "function") renderAgenda(); }
